@@ -60,6 +60,17 @@ def next_slot(tz_name: str, country: str, after_utc: datetime) -> datetime:
     raise ValueError(f"no valid send day within {SEARCH_DAYS} days for {country} / {tz_name}")
 
 
+def next_slots(tz_name: str, country: str, after_utc: datetime, n: int) -> list:
+    """The first `n` 08:30-local slots on distinct valid days, oldest first (aware UTC datetimes).
+    Used to spread one queued batch over the coming week (SPEC amendment 16)."""
+    if n < 1:
+        raise ValueError(f"n must be at least 1, got {n}")
+    slots = [next_slot(tz_name, country, after_utc)]
+    while len(slots) < n:
+        slots.append(next_slot(tz_name, country, slots[-1]))  # MIN_LEAD after a slot pushes to the next valid day
+    return slots
+
+
 def reschedule_missed(send_utc: datetime, tz_name: str, country: str, now_utc: datetime):
     """For an unsent email at `now_utc`: None if it can still go (on time or within the late
     window), else the new slot on the next valid day."""

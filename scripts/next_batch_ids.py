@@ -24,7 +24,11 @@ university's CSRankings rank (best first), draft batch, id. A draft is skipped i
 repo state or the local queue, no longer sendable, or has an `email_alt` (two recipients need the
 email_alt code pushed to the public repo first).
 
-Usage:  python scripts/next_batch_ids.py [--per-window 500] [--pure-share 0.667] [--am-date YYYY-MM-DD] [--now ISO]
+--all (2026-11-28, amendment 16): ignore the windows and the per-slot cap and print EVERY eligible draft in
+the same priority order and ratio, for queuing a whole batch at once; queue_emails.py then spreads it
+over the coming week (--spread-days) and spills full slots to later days itself.
+
+Usage:  python scripts/next_batch_ids.py [--all] [--per-window 500] [--pure-share 0.667] [--am-date YYYY-MM-DD] [--now ISO]
 Prints nothing when nothing can be queued. A summary goes to stderr.
 """
 import argparse
@@ -75,9 +79,10 @@ def load_rows() -> tuple:
     return queued, sched
 
 
-def fill(env: list, pure: list, room: int, per_slot: Counter, pure_share: float) -> list:
+def fill(env: list, pure: list, room: int, per_slot: Counter, pure_share: float, cap: int | None = SLOT_CAP) -> list:
     """Up to `room` ids from the two priority-ordered lists of (id, slot), interleaved in the pure_share
-    ratio; anyone whose slot is already full is passed over (they wait for a later day)."""
+    ratio; anyone whose slot already holds `cap` mails is passed over (they wait for a later day).
+    cap=None takes everyone. The two lists are consumed."""
     ratio = pure_share / (1 - pure_share)  # pure mails per environmental mail
     picked, n_pure, n_env = [], 0, 0
     while len(picked) < room:
@@ -86,7 +91,7 @@ def fill(env: list, pure: list, room: int, per_slot: Counter, pure_share: float)
         for lst, is_pure in ((pure, True), (env, False)) if prefer_pure else ((env, False), (pure, True)):
             while lst:
                 cand, slot = lst.pop(0)
-                if per_slot[slot] < SLOT_CAP:
+                if cap is None or per_slot[slot] < cap:
                     per_slot[slot] += 1
                     pid = cand
                     break
@@ -100,8 +105,16 @@ def fill(env: list, pure: list, room: int, per_slot: Counter, pure_share: float)
     return picked
 
 
+def order_all(cands: list, profs: dict, pure_share: float) -> list:
+    """Every candidate id (cands already sorted by priority), interleaved in the pure_share ratio, no caps."""
+    env = [(pid, slot) for _, pid, slot, _ in cands if profs[pid].get("track") != "pure_ml"]
+    pure = [(pid, slot) for _, pid, slot, _ in cands if profs[pid].get("track") == "pure_ml"]
+    return fill(env, pure, len(cands), Counter(), pure_share, cap=None)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
+    ap.add_argument("--all", action="store_true", help="every eligible draft, no windows or slot cap")
     ap.add_argument("--per-window", type=int, default=500)
     ap.add_argument("--pure-share", type=float, default=2 / 3, help="share of each window that is pure AI/ML")
     ap.add_argument("--now", default="", help="pretend it is this UTC time (ISO, for dry runs)")
@@ -127,6 +140,13 @@ def main() -> None:
         key = (0 if europe else 1, -p.get("priority", 0), p.get("csr_rank", 9999), int(m.group(1)) if m else 1, pid)
         cands.append((key, pid, slot, window_of(slot)))
     cands.sort(key=lambda c: c[0])
+    if args.all:
+        picked = order_all(cands, profs, args.pure_share)
+        n_pure = sum(profs[i].get("track") == "pure_ml" for i in picked)
+        print(f"all: {len(picked)} eligible, Europe {sum(profs[i]['country'] in EUROPE for i in picked)}, "
+              f"pure AI/ML {n_pure}, environmental {len(picked) - n_pure}", file=sys.stderr)
+        print(",".join(picked))
+        return
 
     per_slot = Counter(sched.values())  # mails already in each slot
     used = Counter(window_of(datetime.fromisoformat(s.replace("Z", "+00:00"))) for s in sched.values())

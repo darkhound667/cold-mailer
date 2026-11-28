@@ -6,13 +6,15 @@ At queue time the exact text (to, subject, attachment name, body) is hashed with
 If a queued draft file changes afterwards, `verify` pulls it from the queue until it is
 queued again, so an unseen edit can never be sent (hard rule 3).
 
-Scheduling: 08:30 local on the next valid day (scheduler.py), at most SLOT_CAP emails per
-08:30 slot (amendment 1; a full slot spills to the next valid day), then one email per minute
-inside each slot (slots.py, amendment 12). Every transition is appended to data/events.jsonl
+Scheduling: 08:30 local on a valid day (scheduler.py), at most SLOT_CAP emails per 08:30 slot
+(amendment 1; a full slot spills to the next valid day), then one email per minute inside each
+slot (slots.py, amendment 12). Any number of drafts can be queued in one call, and the batch is
+spread round-robin over the next `--spread-days` valid days of each professor's country
+(default 5, about a week; amendment 16). `--spread-days 1` puts everything on the earliest day. Every transition is appended to data/events.jsonl
 with UTC and local timestamps.
 
 Commands (run from the repo root, with the project venv):
-    python src/schedule/queue_emails.py queue  [--limit 100] [--ids P0002,P0004] [--dry-run] [--push [--yes]]
+    python src/schedule/queue_emails.py queue  [--limit N] [--spread-days 5] [--ids P0002,P0004] [--dry-run] [--push [--yes]]
     python src/schedule/queue_emails.py verify
     python src/schedule/queue_emails.py status
 Nothing here sends email.
@@ -27,14 +29,14 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from schedule.scheduler import next_slot  # noqa: E402
+from schedule.scheduler import next_slots  # noqa: E402
 from schedule.placement import place_send_times  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA, REVIEW = ROOT / "data", ROOT / "review"
 QUEUE, EVENTS = DATA / "queue.json", DATA / "events.jsonl"
 SLOT_CAP = 100  # per 08:30 slot (amendment 1)
-BATCH_CAP = 1000  # per call: two windows of 500 a day since 2026-10-31 (AM and PM on the IST clock)
+SPREAD_DAYS = 5  # default: one batch is spread over the next 5 valid days, about a week (amendment 16)
 
 
 def parse_draft(path: Path) -> dict:
@@ -99,6 +101,10 @@ def cmd_queue(args) -> None:
     in_queue = {q["id"] for q in queue if q["status"] == "scheduled"}
     profs = {r["id"]: r for r in json.loads((DATA / "professors.json").read_text())}
     wanted = set(args.ids.split(",")) if args.ids else None
+    limit = args.limit  # None = no limit
+    spread_days = getattr(args, "spread_days", SPREAD_DAYS)
+    if spread_days < 1:
+        raise ValueError(f"--spread-days must be at least 1, got {spread_days}")
 
     picked, skipped = [], []
     # With --ids the order given is the mailing order (CSRankings rank, Bristol first): it becomes the
@@ -116,13 +122,16 @@ def cmd_queue(args) -> None:
             skipped.append((pid, "To: differs from the verified email"))
         else:
             picked.append((path, d, p))
-        if len(picked) == min(args.limit, BATCH_CAP):
+        if limit is not None and len(picked) >= limit:
             break
 
     next_index = max((q["queue_index"] for q in queue), default=0) + 1
-    new = []
+    new, per_region = [], Counter()
     for path, d, p in picked:
-        slot = next_slot(p["timezone"], p["country"], now)  # a full slot or a taken minute spills in respace()
+        region = (p["timezone"], p["country"])
+        # round-robin over the region's next `spread_days` valid days; a full slot or a taken minute spills in respace()
+        slot = next_slots(*region, now, spread_days)[per_region[region] % spread_days]
+        per_region[region] += 1
         new.append({"id": d["id"], "to": d["to"], "subject": d["subject"], "attachment": d["attachment"],
                     "sha256": text_hash(d), "queue_index": next_index, "queued_utc": iso(now),
                     "timezone": p["timezone"], "country": p["country"], "slot_utc": iso(slot),
@@ -133,7 +142,10 @@ def cmd_queue(args) -> None:
     respace(queue)
     for pid, why in skipped:
         print(f"  skipped {pid}: {why}")
-    print(f"{'DRY RUN: ' if args.dry_run else ''}queued {len(new)} (cap {BATCH_CAP} per call, {SLOT_CAP} per slot, one per minute)")
+    days = sorted({n["send_local"][:10] for n in new})
+    span = f", {days[0]} to {days[-1]}" if days else ""
+    print(f"{'DRY RUN: ' if args.dry_run else ''}queued {len(new)} over {len(days)} day(s){span} "
+          f"(spread {spread_days} valid days, {SLOT_CAP} per slot, one per minute)")
     for n in sorted(new, key=lambda q: q["send_utc"]):
         print(f"  {n['id']}  {n['send_local'][:16].replace('T', ' ')} {n['timezone']:<22} ({n['send_utc'][:16]}Z)  {profs[n['id']]['name']}")
     if args.dry_run:
@@ -196,7 +208,9 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     q = sub.add_parser("queue")
-    q.add_argument("--limit", type=int, default=BATCH_CAP)
+    q.add_argument("--limit", type=int, default=None, help="queue at most this many (default: no limit)")
+    q.add_argument("--spread-days", type=int, default=SPREAD_DAYS,
+                   help="spread the batch over this many valid days per country (1 = all on the earliest day)")
     q.add_argument("--ids", default="")
     q.add_argument("--dry-run", action="store_true")
     q.add_argument("--push", action="store_true", help="also hand the batch to the GitHub runner (asks first)")

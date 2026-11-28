@@ -9,13 +9,14 @@ import sys
 import tempfile
 import unittest
 from argparse import Namespace
-from datetime import datetime, timedelta, timezone
+from collections import Counter
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from schedule import queue_emails as qe  # noqa: E402
-from schedule.scheduler import next_slot, reschedule_missed  # noqa: E402
+from schedule.scheduler import is_valid_day, next_slot, next_slots, reschedule_missed  # noqa: E402
 
 UTC = timezone.utc
 
@@ -60,6 +61,38 @@ class NextSlotTests(unittest.TestCase):
             next_slot("Asia/Tokyo", "JP", datetime(2026, 10, 19, 0, 0))
 
 
+def parse_utc(text):
+    return datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
+def iso_utc(dt):
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class NextSlotsTests(unittest.TestCase):
+    FRIDAY_NOON_UTC = datetime(2026, 11, 20, 12, 0, tzinfo=timezone.utc)
+
+    def test_returns_n_distinct_working_days_in_order(self):
+        slots = next_slots("Europe/Berlin", "DE", self.FRIDAY_NOON_UTC, 5)
+        days = [local(s, "Europe/Berlin").date() for s in slots]
+        self.assertEqual(days, [date(2026, 11, d) for d in (23, 24, 25, 26, 27)])  # Mon-Fri, weekend skipped
+
+    def test_first_slot_matches_next_slot(self):
+        self.assertEqual(next_slots("Asia/Tokyo", "JP", self.FRIDAY_NOON_UTC, 3)[0],
+                         next_slot("Asia/Tokyo", "JP", self.FRIDAY_NOON_UTC))
+
+    def test_holiday_inside_the_week_is_skipped(self):
+        # US Thanksgiving 2026 is Thursday 26 Nov
+        slots = next_slots("America/New_York", "US", datetime(2026, 11, 23, 0, 0, tzinfo=timezone.utc), 4)
+        days = [local(s, "America/New_York").date() for s in slots]
+        self.assertNotIn(date(2026, 11, 26), days)
+        self.assertEqual(len(set(days)), 4)
+
+    def test_n_below_one_is_rejected(self):
+        with self.assertRaises(ValueError):
+            next_slots("Europe/Berlin", "DE", self.FRIDAY_NOON_UTC, 0)
+
+
 class MissedSlotTests(unittest.TestCase):
     send = datetime(2026, 10, 26, 13, 30, tzinfo=UTC)  # Mon 08:30 ET
 
@@ -95,8 +128,55 @@ class QueueTests(unittest.TestCase):
         qe.DATA, qe.REVIEW, qe.QUEUE, qe.EVENTS, qe.SLOT_CAP = self._saved
 
     def run_queue(self, **kw):
-        qe.cmd_queue(Namespace(limit=kw.get("limit", 100), ids=kw.get("ids", ""), dry_run=kw.get("dry_run", False)))
+        # spread_days=1 is the old "earliest valid day" behaviour the older tests below were written for
+        qe.cmd_queue(Namespace(limit=kw.get("limit", 100), ids=kw.get("ids", ""), dry_run=kw.get("dry_run", False),
+                               spread_days=kw.get("spread_days", 1)))
         return json.loads(qe.QUEUE.read_text()) if qe.QUEUE.exists() else []
+
+    def add_berlin_drafts(self, count):
+        """Replace the fixture with `count` Berlin professors (P0001..)."""
+        for old in qe.REVIEW.glob("P*.md"):
+            old.unlink()
+        profs = []
+        for i in range(1, count + 1):
+            pid = f"P{i:04d}"
+            profs.append({"id": pid, "name": f"Prof {i}", "email": f"p{i}@uni.example", "sendable": True,
+                          "timezone": "Europe/Berlin", "country": "DE"})
+            (qe.REVIEW / f"{pid}.md").write_text(
+                f"---\nid: {pid}\nstatus: draft\nto: p{i}@uni.example\nname: Prof {i}\nuniversity: U\n"
+                f"subject: Hello\nattachment: cv.pdf\n---\n\nDear Prof. {i},\n\nBody.\n")
+        (qe.DATA / "professors.json").write_text(json.dumps(profs))
+
+    def test_spread_over_five_days_puts_two_mails_on_each_day(self):
+        self.add_berlin_drafts(10)
+        q = self.run_queue(spread_days=5)
+        per_day = Counter(x["send_local"][:10] for x in q)
+        self.assertEqual(sorted(per_day.values()), [2] * 5)
+        self.assertEqual({x["send_local"][11:16] for x in q}, {"08:30", "08:31"})
+
+    def test_spread_days_are_all_valid_working_days(self):
+        self.add_berlin_drafts(10)
+        days = {date.fromisoformat(x["send_local"][:10]) for x in self.run_queue(spread_days=5)}
+        self.assertTrue(all(is_valid_day(d, "DE") for d in days))
+
+    def test_spread_of_one_day_keeps_everything_on_the_earliest_day(self):
+        self.add_berlin_drafts(6)
+        self.assertEqual(len({x["send_local"][:10] for x in self.run_queue(spread_days=1)}), 1)
+
+    def test_spread_is_per_region_so_each_region_starts_on_day_one(self):
+        q = self.run_queue(spread_days=5)  # 3 Berlin + 1 Tokyo
+        berlin = sorted(x["send_utc"] for x in q if x["timezone"] == "Europe/Berlin")
+        tokyo = next(x for x in q if x["timezone"] == "Asia/Tokyo")
+        self.assertEqual(len({b[:10] for b in berlin}), 3)
+        self.assertEqual(tokyo["slot_utc"], iso_utc(next_slot("Asia/Tokyo", "JP", parse_utc(tokyo["queued_utc"]))))
+
+    def test_no_limit_queues_every_draft(self):
+        self.add_berlin_drafts(12)
+        self.assertEqual(len(self.run_queue(limit=None, spread_days=5)), 12)
+
+    def test_spread_days_below_one_is_rejected(self):
+        with self.assertRaises(ValueError):
+            self.run_queue(spread_days=0)
 
     def test_dry_run_writes_nothing(self):
         self.assertEqual(self.run_queue(dry_run=True), [])
