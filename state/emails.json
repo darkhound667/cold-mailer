@@ -109005,6 +109005,12 @@
     "ts_utc": "2026-11-29T09:55:38Z",
     "ts_local": "2026-11-29T10:55:38+01:00",
     "detail": ""
+   },
+   {
+    "event": "auto_reply",
+    "ts_utc": "2026-12-01T15:41:52Z",
+    "ts_local": "2026-12-01T16:41:52+01:00",
+    "detail": ""
    }
   ],
   "name": "Raffaele Albano",
