@@ -41749,6 +41749,12 @@
     "ts_utc": "2026-10-29T23:57:01Z",
     "ts_local": "2026-10-30T08:57:01+09:00",
     "detail": ""
+   },
+   {
+    "event": "replied",
+    "ts_utc": "2026-12-13T01:02:31Z",
+    "ts_local": "2026-12-13T10:02:31+09:00",
+    "detail": ""
    }
   ],
   "name": "Seung Wook Kim",
@@ -41765,9 +41771,9 @@
   "slot_utc": "2026-10-29T23:30:00Z",
   "send_utc": "2026-10-29T23:57:00Z",
   "send_local": "2026-10-30T08:57:00+09:00",
-  "status": "sent",
-  "reply_label": "",
-  "issue": null
+  "status": "replied",
+  "reply_label": "unclear",
+  "issue": 304
  },
  {
   "id": "P2607",
