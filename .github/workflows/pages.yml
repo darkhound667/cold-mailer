@@ -1,5 +1,5 @@
 # Deploys the locked dashboard page. Only needed when site/index.html changes: the page reads the
-# latest encrypted data (site/data.enc.json, committed by the runner) straight from the repo.
+# latest encrypted data straight from the dashboard-data branch, which the runner publishes.
 name: pages
 
 on:
@@ -28,6 +28,15 @@ jobs:
       name: github-pages
     steps:
       - uses: actions/checkout@v4
+      - name: Add the latest dashboard data as the fallback copy
+        run: |
+          tip=$(git ls-remote origin refs/heads/dashboard-data)   # fails the job on a network error
+          if [ -n "$tip" ]; then
+            git fetch -q origin dashboard-data
+            git archive FETCH_HEAD | tar -x -C site
+          else
+            echo "no dashboard-data branch yet: using the copy in site/"
+          fi
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site

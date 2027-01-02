@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
 """Phase 4: build the passphrase-locked dashboard data (decision Q12/Q33).
 
-Reads the public state and writes site/data.enc.json, encrypted with DASHBOARD_PASSPHRASE
-(crypto.encrypt_for_browser), which site/index.html decrypts in the browser. The runner commits
-the file with the state; the page (on GitHub Pages) fetches the latest copy from the repo, so a
-redeploy is only needed when the page itself changes. Without the passphrase it shows only a lock. No email addresses
+Reads the public state and writes dashboard_data/data.enc.json, encrypted with DASHBOARD_PASSPHRASE
+(crypto.encrypt_for_browser), which site/index.html decrypts in the browser. The runner publishes
+the file to the dashboard-data branch (dashboard_branch.py); the page (on GitHub Pages) fetches the latest copy
+from there, so a redeploy is only needed when the page itself changes. Without the passphrase it shows only a lock. No email addresses
 are included, only the public-safe fields plus every status transition (UTC + local).
 
 Usage (in the workflow, after tick.py):
@@ -19,9 +19,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from runner import crypto  # noqa: E402
+from runner.dashboard_branch import DATA_DIR  # noqa: E402
 from runner.state import STATE_DIR, iso  # noqa: E402
 
-SITE = Path(__file__).resolve().parents[2] / "site"
 COLUMNS = ("id", "name", "university", "country", "env_domain", "tier", "subject", "status",
            "reply_label", "send_local", "send_utc", "timezone", "body", "events")
 
@@ -36,21 +36,20 @@ def build(state_dir: Path = STATE_DIR) -> dict:
 
 
 def write(state_dir: Path = STATE_DIR) -> bool:
-    """Encrypt the current state into site/data.enc.json (committed with the state). The page
-    reads it from the repo, so the dashboard is current after every commit without a redeploy."""
+    """Encrypt the current state into dashboard_data/data.enc.json (dashboard_branch.publish uploads it)."""
     passphrase = os.environ.get("DASHBOARD_PASSPHRASE", "")
     if not passphrase:
         print("DASHBOARD_PASSPHRASE not set: dashboard not updated")  # never publish it unlocked
         return False
-    SITE.mkdir(exist_ok=True)
-    (SITE / "data.enc.json").write_text(json.dumps(crypto.encrypt_for_browser(build(state_dir), passphrase)))
+    DATA_DIR.mkdir(exist_ok=True)
+    (DATA_DIR / "data.enc.json").write_text(json.dumps(crypto.encrypt_for_browser(build(state_dir), passphrase)))
     return True
 
 
 def main() -> None:
     if not write():
         sys.exit(1)
-    print("wrote site/data.enc.json")
+    print("wrote dashboard_data/data.enc.json")
 
 
 if __name__ == "__main__":

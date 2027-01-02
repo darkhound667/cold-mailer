@@ -70,12 +70,10 @@ def reconcile(st: State, key: bytes) -> None:
     """Our push was rejected and rebasing conflicts (a stale checkout, or the laptop queued meanwhile).
     Rebuild on top of origin/main: its new queue records and contacts are merged into our in-memory
     state (ours wins for everything we already know; a draft re-queued on the laptop wins while it
-    is still scheduled), the runner-owned site files and the event log are kept, and the state is
+    is still scheduled), the event log is kept, and the state is
     saved again over the fresh checkout. Nothing we recorded, in particular a `sent`, is dropped."""
     subprocess.run(["git", "rebase", "--abort"], capture_output=True)
     subprocess.run(["git", "fetch", "-q", "origin", "main"], check=True)
-    site = st.dir.parent / "site"
-    keep = {p: p.read_bytes() for p in [site / "threads.enc.json", *site.glob("att/*.json")] if p.exists()}
     log = st.dir / "events.jsonl"
     ours = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
     remote = State(Path(tempfile.mkdtemp()))
@@ -96,9 +94,6 @@ def reconcile(st: State, key: bytes) -> None:
         st.private["contacts"].setdefault(pid, c)
     st.private["seen"] = list(dict.fromkeys(st.private.get("seen", []) + remote.private.get("seen", [])))
     subprocess.run(["git", "reset", "-q", "--hard", "origin/main"], check=True)
-    for p, data in keep.items():
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_bytes(data)
     theirs = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
     seen_lines = set(theirs)
     log.write_text("\n".join(theirs + [l for l in ours if l not in seen_lines]) + "\n", encoding="utf-8")
@@ -111,7 +106,7 @@ def git_checkpoint(st: State, key: bytes, cfg: Config) -> None:
     if not cfg.git_push:
         return
     for attempt in range(4):  # the laptop may have pushed a new queue meanwhile
-        subprocess.run(["git", "add", "state", "site"], check=False)  # site/: dashboard data, threads, attachments
+        subprocess.run(["git", "add", "state"], check=False)
         if subprocess.run(["git", "diff", "--cached", "--quiet"]).returncode != 0:
             subprocess.run(["git", "commit", "-q", "-m", "tick: state update"], check=True)
         if subprocess.run(["git", "push", "-q"]).returncode == 0:
@@ -389,6 +384,17 @@ def dispatch_successor(cfg: Config) -> None:
     print("successor run dispatched")
 
 
+def restore_dashboard(branch) -> bool:
+    """Load the published dashboard files. On failure this run sends and polls as usual but leaves
+    the dashboard alone (the next run tries again)."""
+    try:
+        branch.restore()
+        return True
+    except Exception as e:
+        print(f"dashboard restore failed, dashboard paused for this run: {type(e).__name__}: {e}")
+        return False
+
+
 def make_thread_sync(st: State, key: bytes, cfg: Config):
     """Conversation sync for the dashboard, or None when DASHBOARD_PASSPHRASE is not set."""
     passphrase = os.environ.get("DASHBOARD_PASSPHRASE", "")
@@ -406,6 +412,7 @@ def make_thread_sync(st: State, key: bytes, cfg: Config):
 
 def main() -> None:
     from runner import dashboard
+    from runner.dashboard_branch import DashboardBranch
     from runner.ghissues import GhIssues
 
     cfg = Config()
@@ -422,12 +429,19 @@ def main() -> None:
     except Exception as e:  # GitHub API blip: skip the gap check this time
         print(f"previous run lookup failed: {type(e).__name__}: {e}")
         prev_run = None
+    branch = DashboardBranch(root)
+    dashboard_ok = restore_dashboard(branch)
+
+    def update_dashboard():
+        if dashboard_ok and dashboard.write(st.dir) and cfg.git_push:
+            branch.publish()
+
     run(st, cfg, key, issues,
         lambda: mailio.Smtp(cfg.smtp_host, cfg.smtp_port, cfg.user, cfg.token),
         lambda: mailio.imap_login(cfg.imap_host, cfg.imap_port, cfg.user, cfg.token),
         now_fn, time.sleep, lambda: git_checkpoint(st, key, cfg),
-        lambda: dashboard.write(st.dir), prev_run, lambda: git_refresh(st, key, cfg),
-        make_thread_sync(st, key, cfg))
+        update_dashboard, prev_run, lambda: git_refresh(st, key, cfg),
+        make_thread_sync(st, key, cfg) if dashboard_ok else None)
     if cfg.chain and work_left(st, now_fn()):
         dispatch_successor(cfg)
     print("run done")

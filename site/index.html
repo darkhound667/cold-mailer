@@ -126,7 +126,7 @@
 </main>
 <script>
 const ITER_MIN = 100000;
-const BASE = "https://raw.githubusercontent.com/darkhound667/cold-mailer/main/site/";
+const BASE = "https://raw.githubusercontent.com/darkhound667/cold-mailer/dashboard-data/";
 const RAW = BASE + "data.enc.json";
 const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));

@@ -29,6 +29,9 @@ Thumbs.db
 # local drafts for human review (contain professor emails)
 review/
 
+# encrypted dashboard files: published to the dashboard-data branch, never to main
+dashboard_data/
+
 # encryption key (upload to Secrets, keep offline)
 .data_key
 

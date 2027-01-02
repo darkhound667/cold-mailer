@@ -39,8 +39,6 @@ class ConflictingPushTest(unittest.TestCase):
         git(self.tmp, "init", "-q", "-b", "main", str(self.runner))
         git(self.runner, "remote", "add", "origin", str(self.remote))
         make_state(self.runner, n=2, key=self.key)  # writes runner/state through publish.export
-        (self.runner / "site").mkdir()
-        (self.runner / "site" / "threads.enc.json").write_text("{}")
         git(self.runner, "add", "-A")
         git(self.runner, "commit", "-q", "-m", "init")
         git(self.runner, "push", "-q", "-u", "origin", "main")
@@ -74,7 +72,6 @@ class ConflictingPushTest(unittest.TestCase):
         self.assertEqual(merged.contact("P0001")["message_id"], "<m1@iitb>")
         self.assertIn("P0099", [r["id"] for r in merged.emails])          # so did the laptop's queue
         self.assertEqual(merged.contact("P0099")["to"], "new@uni.example")
-        self.assertTrue((check / "site" / "threads.enc.json").exists())
         self.assertIn("sent", (check / "state" / "events.jsonl").read_text())
 
 

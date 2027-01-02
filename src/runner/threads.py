@@ -6,9 +6,9 @@ whatever Ruturva wrote back from webmail, each with its attachments. This replac
 "reply bodies are never stored" (decision Q36): the text is stored only encrypted.
 
 Storage, all AES-256-GCM under DASHBOARD_PASSPHRASE (crypto.encrypt_for_browser) so the static
-page can open it after unlocking, and committed with the state:
-  site/threads.enc.json    {generated_utc, att_bytes, threads: {id: {messages: [...]}}}
-  site/att/<sha>.json      {name, ctype, size, data(base64)}, one per distinct attachment
+page can open it after unlocking, and published to the dashboard-data branch (dashboard_branch.py):
+  dashboard_data/threads.enc.json    {generated_utc, att_bytes, threads: {id: {messages: [...]}}}
+  dashboard_data/att/<sha>.json      {name, ctype, size, data(base64)}, one per distinct attachment
 A message is {mid, dir: "in"|"out", from, to, date_utc, subject, text,
 atts: [{name, ctype, size, sha | null, note}]}. Attachments over ATT_MAX each, or past ATT_TOTAL
 overall, are listed by name and size without the file.
@@ -28,9 +28,9 @@ from email.utils import getaddresses, parseaddr, parsedate_to_datetime
 from pathlib import Path
 
 from runner import crypto, mailio
+from runner.dashboard_branch import DATA_DIR
 from runner.state import iso, parse
 
-SITE = Path(__file__).resolve().parents[2] / "site"
 ATT_MAX = 5 * 1024 * 1024
 ATT_TOTAL = 50 * 1024 * 1024
 SWEEP_EVERY = timedelta(minutes=5)
@@ -39,9 +39,9 @@ SKIP_SENDERS = ("mailer-daemon", "postmaster")
 
 
 class ThreadStore:
-    """site/threads.enc.json plus the attachment files, decrypted in memory."""
+    """threads.enc.json plus the attachment files, decrypted in memory."""
 
-    def __init__(self, site: Path = SITE, passphrase: str = ""):
+    def __init__(self, site: Path = DATA_DIR, passphrase: str = ""):
         self.site, self.passphrase = Path(site), passphrase
         self.data = {"generated_utc": None, "att_bytes": 0, "threads": {}}
         self.loaded = False
